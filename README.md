@@ -27,7 +27,7 @@ Moderation and fraud service for a **Tanzanian online store**. Every listing (ti
 | Goal | How |
 |---|---|
 | Illegal goods in **Swahili or English**: drugs (bangi, mirungi, unga/kete, ngada…), weapons/ammo, wildlife trophies (pembe za ndovu, kakakuona, ngozi ya chui), fake money/documents/card fraud, stolen goods (IMEI change, iCloud bypass), sexual services, TZ-banned products (viroba, gongo, mkorogo, plastic bags, fake HIV cures, shisha), investment scams | Editable lexicon `config/lexicon.json` + multilingual zero-shot text model |
-| Disguised spellings: `b4ng1`, `b.a.n.g.i`, `B A N G I`, `baaangi`, Cyrillic look-alike letters, invisible characters, typos (`kokaine`), emoji codes (🍁💨, 🔫, 🍆) | `services/text_normalizer.py` + typo matching + emoji context |
+| Disguised spellings: `b4ng1`, `b.a.n.g.i`, `B A N G I`, `baaangi`, Cyrillic look-alike letters, invisible characters, typos (`kokaine`), emoji codes  | `services/text_normalizer.py` + typo matching + emoji context |
 | Protects legit trade: *unga wa sembe*, *majani ya chai*, *glue gun*, *silencer ya gari*, *ivory colour*, *Kobe Bryant shoes*, *massage chair*, *piston*, *Heroine* (movie), *kalamu za risasi*, *Ford Escort*, *Gongo la Mboto*… | `allow` lists and `weak_cancel` words |
 | **Pornographic images and videos** | Falconsai NSFW classifier + NudeNet detector (pretrained only); videos: sampled frames |
 | **Photo doesn't match the product** ("shoes" with a photo of cannabis or a gun; "dress" with a photo of a phone) | CLIP zero-shot: contraband prompts + harmless look-alikes + product taxonomy + the seller's claim |

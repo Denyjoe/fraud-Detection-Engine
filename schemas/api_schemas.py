@@ -134,7 +134,7 @@ class AuditLogItem(BaseModel):
 
 
 class AuditStatsResponse(BaseModel):
-    """Aggregated audit statistics and recent logs for the UI workbench."""
+    """Aggregated audit statistics and recent logs (GET /api/v1/audit-stats)."""
 
     metrics: SystemMetricsResponse
     recent_logs: List[AuditLogItem]
@@ -167,4 +167,9 @@ class ModerateResponse(BaseModel):
     checks: Dict[str, str] = Field(default_factory=dict, description="Status of each model/check")
     processing_ms: int
     audit_log_id: int
+    engine_decision: Optional[str] = Field(None, description="What the checks graded before the store policy (decision.policy)")
+    risk_score: int = Field(0, ge=0, le=100, description="0-100: low < 30, medium < 60, high < 85, critical")
+    risk_level: str = Field("low", description="low, medium, high or critical")
+    suspicious: bool = Field(False, description="ALLOW with findings: live, but marked in the fraud dashboard")
+    findings: List[Dict[str, Any]] = Field(default_factory=list, description="Each finding explained: label, outcome, risk, why, action")
     details: Dict[str, Any] = Field(default_factory=dict, description="Per-check details (scores, media, OCR text)")

@@ -235,7 +235,10 @@ def _product(label: str, domain: str, compatible: set, non_product: bool = False
 FINE_GRAINED_VISUAL_TAXONOMY: Final[Dict[str, Dict[str, Any]]] = {
     # --- Fashion ---
     "WOMENS_DRESS": _product("a women's dress, gown, or African print kitenge dress", "fashion",
-                             {"WOMENS_DRESS", "WOMENS_HEELS_SANDALS", "HANDBAG_PURSE"}),
+                             {"WOMENS_DRESS", "WOMENS_HEELS_SANDALS", "HANDBAG_PURSE", "FABRIC_KANGA"}),
+    # PamoStore sellers' kanga, khanga, leso and kikoi: printed cloth, often shown worn as a wrap.
+    "FABRIC_KANGA": _product("a printed African kanga, khanga, leso or kitenge cloth wrap", "fashion",
+                             {"FABRIC_KANGA", "WOMENS_DRESS"}),
     "MENS_SUIT": _product("a men's formal suit, blazer, tuxedo, or menswear", "fashion",
                           {"MENS_SUIT", "BUTTON_SHIRT", "FORMAL_SHOES"}),
     "TSHIRT_CASUAL": _product("a casual t-shirt, polo shirt, or sports jersey", "fashion",
@@ -315,6 +318,15 @@ FINE_GRAINED_VISUAL_TAXONOMY: Final[Dict[str, Dict[str, Any]]] = {
                                   {"MEDICINE_PHARMACY", "COSMETICS_LOTION"}),
     "SPORTS_EQUIPMENT": _product("a football, gym weights or sports equipment", "general",
                                  {"SPORTS_EQUIPMENT", "SNEAKERS", "TSHIRT_CASUAL"}),
+    # Everyday goods common on PamoStore, with no other label close enough.
+    "SOAP_DETERGENT": _product("bars of soap, washing powder or liquid detergent", "home_goods",
+                               {"SOAP_DETERGENT", "COSMETICS_LOTION"}),
+    "BEVERAGES": _product("bottled drinks, soda, juice or bottled water", "groceries",
+                          {"BEVERAGES", "COOKING_OIL"}),
+    "FISH_MEAT_BREAD": _product("fresh fish, raw meat, bread loaves or jars of honey", "groceries",
+                                {"FISH_MEAT_BREAD", "FRESH_PRODUCE", "LIVESTOCK"}),
+    "BABY_PRODUCTS": _product("baby diapers, baby clothes, a baby bottle or a stroller", "general",
+                              {"BABY_PRODUCTS", "TOYS"}),
     # --- Non-Product (screenshots / documents) ---
     "SCREENSHOT": _product("a mobile phone screenshot, digital screen capture, or social media app interface",
                            "non_product", set(), non_product=True),

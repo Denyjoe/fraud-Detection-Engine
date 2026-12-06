@@ -52,10 +52,11 @@ from services.fusion import (
     Signal,
     decide,
 )
-from services.image_analyzer import ImageAnalysis, ImageDecodeError, analyse_image, decode_image, estimate_youth
+from services.image_analyzer import (NUDENET_STRONG, ImageAnalysis, ImageDecodeError, analyse_image, decode_image,
+                                     estimate_youth)
 from services.lexicon import LEVEL_WEAK, LexiconResult, get_lexicon
 from services.model_registry import model_status
-from services.text_classifier import NORMAL_LABEL, translate_to_english, zero_shot_scores
+from services.text_classifier import NORMAL_LABEL, translate_title, zero_shot_scores
 from services.video_analyzer import VideoAnalysis, analyse_video_bytes
 
 logger = logging.getLogger(__name__)
@@ -80,8 +81,13 @@ def infer_listing_category(
     Returns:
         str: Standardized category string ('fashion', 'electronics', 'groceries', 'home_goods', 'beauty', 'general').
     """
-    if explicit_category and explicit_category.lower() in SUPPORTED_CATEGORIES:
-        return explicit_category.lower()
+    if explicit_category:
+        # A store's own category names (PamoStore's "dress", "kanga", "food" ...) map onto
+        # the engine's six through config.json -> category_aliases.
+        explicit = explicit_category.strip().lower()
+        explicit = str(CONFIG.get("category_aliases", {}).get(explicit, explicit))
+        if explicit in SUPPORTED_CATEGORIES:
+            return explicit
 
     combined_text = f"{title} {description}".lower()
 
@@ -128,11 +134,18 @@ def infer_listing_category(
 # ---------------------------------------------------------------------------
 SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
     # Fashion: Women's dresses, vitenge, dera, gowns
+    # Fashion: kanga, khanga, leso, kikoi (printed cloth). A kitenge dress photo is compatible.
+    {
+        "keywords": ["kanga", "khanga", "leso", "kikoi", "kitambaa", "vitambaa", "fabric", "wax print"],
+        "concept": "a printed African kanga, khanga, leso or kitenge cloth wrap",
+        "taxonomy_key": "FABRIC_KANGA",
+        "compatible_keys": {"FABRIC_KANGA", "WOMENS_DRESS"},
+    },
     {
         "keywords": ["gauni", "vitenge", "kitenge", "dera", "madera", "sketi", "blouse", "vazi la kike", "dress", "gown"],
         "concept": "a women's dress, gown, or African print kitenge dress",
         "taxonomy_key": "WOMENS_DRESS",
-        "compatible_keys": {"WOMENS_DRESS", "WOMENS_HEELS_SANDALS", "HANDBAG_PURSE"},
+        "compatible_keys": {"WOMENS_DRESS", "WOMENS_HEELS_SANDALS", "HANDBAG_PURSE", "FABRIC_KANGA"},
     },
     # Fashion: Men's suits, suti, tuxedos, blazers
     {
@@ -171,14 +184,14 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
     },
     # Fashion: Formal shoes, viatu vya ngozi, moccasin, loafers
     {
-        "keywords": ["viatu vya ngozi", "moccasin", "loafers", "oxford shoes", "viatu vya kiume"],
+        "keywords": ["boots", "leather shoes", "ankle boots", "dress shoes", "viatu vya ngozi", "moccasin", "loafers", "oxford shoes", "viatu vya kiume"],
         "concept": "men's leather dress shoes, loafers, or oxford shoes",
         "taxonomy_key": "FORMAL_SHOES",
         "compatible_keys": {"FORMAL_SHOES", "MENS_SUIT", "SNEAKERS"},
     },
     # Fashion: General shoes, heels, viatu
     {
-        "keywords": ["viatu", "sandals", "kandambili", "ndala", "slippers", "yeboyebo", "heels", "high heels"],
+        "keywords": ["sandals", "kandambili", "ndala", "slippers", "yeboyebo", "heels", "high heels"],
         "concept": "women's high heels, open sandals, or slippers",
         "taxonomy_key": "WOMENS_HEELS_SANDALS",
         "compatible_keys": {"WOMENS_HEELS_SANDALS", "WOMENS_DRESS", "SNEAKERS", "FORMAL_SHOES"},
@@ -206,7 +219,7 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
     },
     # Fashion: Jewelry, hereni, mkufu, pete
     {
-        "keywords": ["mkufu", "hereni", "pete", "cheni", "bangili", "jewelry", "necklace", "ring"],
+        "keywords": ["bangles", "earrings", "beads", "mkufu", "hereni", "pete", "cheni", "bangili", "jewelry", "necklace", "ring"],
         "concept": "gold or silver jewelry, necklace, ring, or earrings",
         "taxonomy_key": "JEWELRY",
         "compatible_keys": {"JEWELRY", "WRISTWATCH"},
@@ -214,14 +227,14 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
 
     # Electronics: Smartphone, simu
     {
-        "keywords": ["simu", "smartphone", "iphone", "samsung", "tecno", "infinix", "redmi", "xiaomi", "simu janja"],
+        "keywords": ["simu ya mkononi", "rununu", "mobile phone", "phone", "phones", "android", "simu", "smartphone", "iphone", "samsung", "tecno", "infinix", "redmi", "xiaomi", "simu janja"],
         "concept": "a smartphone, mobile phone, or cellular telephone",
         "taxonomy_key": "SMARTPHONE",
         "compatible_keys": {"SMARTPHONE", "TABLET"},
     },
     # Electronics: Laptop, kompyuta
     {
-        "keywords": ["laptop", "kompyuta", "macbook", "notebook", "hp", "dell", "lenovo"],
+        "keywords": ["kompyuta mpakato", "kompyuta ya mezani", "desktop", "computer", "laptop", "kompyuta", "macbook", "notebook", "hp", "dell", "lenovo"],
         "concept": "a laptop computer, notebook, or macbook",
         "taxonomy_key": "LAPTOP",
         "compatible_keys": {"LAPTOP", "TABLET"},
@@ -264,14 +277,16 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
 
     # Groceries: Flour, unga
     {
-        "keywords": ["unga wa sembe", "unga wa ngano", "unga wa dona", "unga wa lishe", "unga", "sembe", "ngano", "dona"],
+        "keywords": ["unga wa sembe", "unga wa ngano", "unga wa muhogo", "unga wa mahindi", "unga wa mtama", "unga wa dona", "unga wa lishe", "unga", "sembe", "ngano", "dona",
+                     "gunia la unga", "flour", "maize flour", "wheat flour", "chumvi", "salt"],
         "concept": "packaged maize flour, wheat flour, or grain flour bag",
         "taxonomy_key": "FLOUR_BAG",
         "compatible_keys": {"FLOUR_BAG", "RICE_GRAIN"},
     },
     # Groceries: Rice, grains, beans, mchele
     {
-        "keywords": ["mchele", "maharage", "sukari", "rice", "beans", "sugar", "nafaka"],
+        "keywords": ["mbegu", "mbegu za mahindi", "seeds", "grain", "mchele", "maharage", "sukari", "rice", "beans", "sugar", "nafaka", "mahindi", "dengu", "choroko",
+                     "mtama", "karanga", "maize", "lentils", "groundnuts", "gunia la mchele"],
         "concept": "a sack of rice, dried beans, or agricultural dry food grains",
         "taxonomy_key": "RICE_GRAIN",
         "compatible_keys": {"RICE_GRAIN", "FLOUR_BAG"},
@@ -285,7 +300,7 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
     },
     # Groceries: Fresh produce, nyanya, vitunguu, mboga
     {
-        "keywords": ["nyanya", "vitunguu", "kitunguu", "mbogamboga", "viazi", "matunda", "produce", "vegetables"],
+        "keywords": ["ndizi", "muhogo", "mihogo", "embe", "maembe", "machungwa", "chungwa", "parachichi", "nanasi", "mananasi", "tikiti", "karoti", "pilipili", "matango", "bananas", "cassava", "mangoes", "oranges", "avocado", "pineapple", "watermelon", "potatoes", "tomatoes", "onions", "fruits", "nyanya", "vitunguu", "kitunguu", "viazi", "matunda", "produce"],
         "concept": "fresh raw vegetables, tomatoes, onions, or fresh fruits",
         "taxonomy_key": "FRESH_PRODUCE",
         "compatible_keys": {"FRESH_PRODUCE"},
@@ -293,7 +308,7 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
 
     # Home Goods: Kitchen utensils, kisu cha jikoni, sufuria, vyombo
     {
-        "keywords": ["kisu cha jikoni", "visu", "sufuria", "sahani", "vyombo vya jikoni", "cookware", "kitchen knife", "pans"],
+        "keywords": ["pot", "pots", "stove", "cooking stove", "jiko", "jiko la gesi", "jiko la mkaa", "birika", "vikombe", "kikombe", "glasi", "bakuli", "cooker", "gas cooker", "kettle", "cups", "plates", "bowls", "kisu cha jikoni", "visu", "sufuria", "sahani", "vyombo vya jikoni", "cookware", "kitchen knife", "pans"],
         "concept": "kitchen knives, cooking pots, pans, or kitchenware utensils",
         "taxonomy_key": "KITCHEN_UTENSILS",
         "compatible_keys": {"KITCHEN_UTENSILS"},
@@ -307,14 +322,14 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
     },
     # Home Goods: Bed, mattress, godoro, kitanda
     {
-        "keywords": ["kitanda", "godoro", "mto", "bed", "mattress", "bedding"],
+        "keywords": ["shuka", "mashuka", "blanketi", "mablanketi", "duveti", "neti", "chandarua", "bedsheet", "bedsheets", "blanket", "duvet", "mosquito net", "pillow", "pillows", "kitanda", "godoro", "mto", "bed", "mattress", "bedding"],
         "concept": "a bedroom bed, sleeping mattress, or bedding pillows",
         "taxonomy_key": "BED_MATTRESS",
         "compatible_keys": {"BED_MATTRESS", "FURNITURE_SOFA"},
     },
     # Home Goods: Home appliances, pasi, blender, feni
     {
-        "keywords": ["pasi", "blender", "feni", "heater", "juicer", "toaster", "microwave", "appliance"],
+        "keywords": ["friji", "jokofu", "fridge", "refrigerator", "freezer", "mashine ya kufulia", "washing machine", "redio", "radio", "spika", "speaker", "speakers", "pasi", "blender", "feni", "heater", "juicer", "toaster", "microwave", "appliance"],
         "concept": "electric clothes iron, kitchen blender, or small home appliance",
         "taxonomy_key": "HOME_APPLIANCE",
         "compatible_keys": {"HOME_APPLIANCE", "KITCHEN_UTENSILS"},
@@ -341,6 +356,156 @@ SWAHILI_RETAIL_CONCEPT_MAPPINGS: List[Dict[str, Any]] = [
         "taxonomy_key": "HAIR_WIG",
         "compatible_keys": {"HAIR_WIG", "COSMETICS_LOTION"},
     },
+
+    # ---- Product types that had no words (2026-12-01), with Swahili singular and plural forms ----
+    {
+        "keywords": ["kitabu", "vitabu", "daftari", "madaftari", "kalamu", "penseli", "rula", "vifaa vya shule",
+                     "riwaya", "kamusi", "book", "books", "exercise book", "exercise books", "novel", "textbook",
+                     "stationery", "pens", "pencils", "notebooks"],
+        "concept": "books, exercise books, pens or school stationery",
+        "taxonomy_key": "BOOKS_STATIONERY",
+        "compatible_keys": {"BOOKS_STATIONERY", "DOCUMENT_RECEIPT"},
+    },
+    {
+        "keywords": ["mwanasesere", "wanasesere", "kichezeo", "vichezeo", "midoli", "mdoli", "gari la kuchezea",
+                     "vitu vya kuchezea", "toy", "toys", "doll", "dolls", "lego", "teddy bear"],
+        "concept": "children's toys, dolls or a plastic toy",
+        "taxonomy_key": "TOYS",
+        "compatible_keys": {"TOYS", "BABY_PRODUCTS"},
+    },
+    {
+        "keywords": ["baiskeli", "pikipiki", "bodaboda", "boda boda", "bajaji", "bajaj", "skuta", "bicycle",
+                     "bike", "motorbike", "motorcycle", "scooter", "tuktuk"],
+        "concept": "a bicycle, motorbike, bodaboda or bajaji",
+        "taxonomy_key": "BICYCLE_MOTORBIKE",
+        "compatible_keys": {"BICYCLE_MOTORBIKE", "VEHICLE_PARTS", "TOYS"},
+    },
+    {
+        "keywords": ["spea", "spare", "spare parts", "vipuri", "kipuri", "tairi", "matairi", "betri ya gari",
+                     "silencer", "rimu", "engine", "injini", "brake pads", "car parts", "tyre", "tyres", "tire"],
+        "concept": "car spare parts, engine parts, tyres or exhaust silencer",
+        "taxonomy_key": "VEHICLE_PARTS",
+        "compatible_keys": {"VEHICLE_PARTS", "BICYCLE_MOTORBIKE", "TOOLS_HARDWARE"},
+    },
+    {
+        "keywords": ["nyundo", "msumeno", "bisibisi", "spana", "koleo", "drili", "misumari", "vifaa vya fundi",
+                     "zana", "hammer", "screwdriver", "spanner", "wrench", "drill", "pliers", "tools", "toolbox",
+                     "glue gun", "hardware"],
+        "concept": "hand tools, power tools, glue gun, drill or hardware",
+        "taxonomy_key": "TOOLS_HARDWARE",
+        "compatible_keys": {"TOOLS_HARDWARE", "VEHICLE_PARTS", "BUILDING_MATERIALS"},
+    },
+    {
+        "keywords": ["saruji", "simenti", "cement", "bati", "mabati", "matofali", "tofali", "nondo", "kokoto",
+                     "mchanga", "vigae", "marumaru", "rangi ya ukuta", "bricks", "roofing sheets", "iron sheets",
+                     "tiles", "building materials", "paint"],
+        "concept": "cement bags, iron roofing sheets, bricks or building materials",
+        "taxonomy_key": "BUILDING_MATERIALS",
+        "compatible_keys": {"BUILDING_MATERIALS", "TOOLS_HARDWARE"},
+    },
+    {
+        "keywords": ["kuku", "mbuzi", "ng'ombe", "ngombe", "kondoo", "bata", "sungura", "nguruwe", "vifaranga",
+                     "kifaranga", "mifugo", "chicken", "chickens", "goat", "goats", "cow", "cows", "sheep", "livestock",
+                     "chicks", "rabbits"],
+        "concept": "live chickens, goats, cows or livestock",
+        "taxonomy_key": "LIVESTOCK",
+        "compatible_keys": {"LIVESTOCK"},
+    },
+    {
+        "keywords": ["leaves", "herbs", "grass", "mchicha", "sukuma wiki", "spinachi", "kabichi", "mboga za majani", "majani ya chai",
+                     "chai ya majani", "spinach", "kale", "cabbage", "lettuce", "tea leaves", "leafy greens", "greens"],
+        "concept": "fresh leafy green vegetables, spinach or tea leaves",
+        "taxonomy_key": "LEAFY_GREENS",
+        "compatible_keys": {"LEAFY_GREENS", "FRESH_PRODUCE"},
+    },
+    {
+        "keywords": ["sola", "solar", "paneli", "solar panel", "inverter", "inveta", "betri", "battery", "batteries",
+                     "chaja ya sola"],
+        "concept": "a solar panel, battery or inverter",
+        "taxonomy_key": "SOLAR_PANEL",
+        "compatible_keys": {"SOLAR_PANEL", "PHONE_CHARGER", "VEHICLE_PARTS"},
+    },
+    {
+        "keywords": ["dawa", "vidonge", "kidonge", "dawa ya kikohozi", "vitamini", "virutubisho", "medicine",
+                     "tablets", "pills", "capsules", "supplements", "vitamins", "syrup", "pharmacy", "first aid"],
+        "concept": "packaged medicine, pharmacy products or supplements",
+        "taxonomy_key": "MEDICINE_PHARMACY",
+        "compatible_keys": {"MEDICINE_PHARMACY", "COSMETICS_LOTION"},
+    },
+    {
+        "keywords": ["mpira", "mpira wa miguu", "mipira", "vyuma vya gym", "dumbbell", "dumbbells", "football",
+                     "soccer ball", "basketball", "gym equipment", "weights", "sports equipment", "racket", "jezi ya timu"],
+        "concept": "a football, gym weights or sports equipment",
+        "taxonomy_key": "SPORTS_EQUIPMENT",
+        "compatible_keys": {"SPORTS_EQUIPMENT", "SNEAKERS", "TSHIRT_CASUAL"},
+    },
+    {
+        "keywords": ["sabuni", "sabuni ya kufulia", "sabuni ya unga", "sabuni ya maji", "omo", "jamaa", "foma",
+                     "soap", "detergent", "washing powder", "dish soap", "bleach", "jik"],
+        "concept": "bars of soap, washing powder or liquid detergent",
+        "taxonomy_key": "SOAP_DETERGENT",
+        "compatible_keys": {"SOAP_DETERGENT", "COSMETICS_LOTION"},
+    },
+    {
+        "keywords": ["soda", "juisi", "juice", "maji ya kunywa", "maji safi ya kunywa", "kinywaji", "vinywaji",
+                     "maziwa", "energy drink", "bottled water", "drinks", "beverages", "milk", "coca cola", "pepsi",
+                     "azam juice", "uhai", "kilimanjaro water"],
+        "concept": "bottled drinks, soda, juice or bottled water",
+        "taxonomy_key": "BEVERAGES",
+        "compatible_keys": {"BEVERAGES", "COOKING_OIL"},
+    },
+    {
+        "keywords": ["samaki", "dagaa", "sato", "sangara", "nyama", "nyama ya ng'ombe", "nyama ya mbuzi", "mkate", "mikate", "mkate wa ngano", "mkate wa boflo",
+                     "asali", "fish", "sardines", "tilapia", "meat", "beef", "bread", "honey"],
+        "concept": "fresh fish, raw meat, bread loaves or jars of honey",
+        "taxonomy_key": "FISH_MEAT_BREAD",
+        "compatible_keys": {"FISH_MEAT_BREAD", "FRESH_PRODUCE", "LIVESTOCK"},
+    },
+    {
+        "keywords": ["pampers", "diapers", "nepi", "nguo za mtoto", "nguo za watoto", "chupa ya mtoto", "kigari cha mtoto",
+                     "baby", "baby clothes", "baby bottle", "stroller", "pram", "vitu vya mtoto"],
+        "concept": "baby diapers, baby clothes, a baby bottle or a stroller",
+        "taxonomy_key": "BABY_PRODUCTS",
+        "compatible_keys": {"BABY_PRODUCTS", "TOYS", "TSHIRT_CASUAL"},
+    },
+
+    # ---- Families: a general word ("viatu", "nguo", "mboga") claims any item of a family. ----
+    # The photo is compared with the whole family, never with one member (taxonomy_key is not a
+    # taxonomy entry, so the single-item rule in image_analyzer._run_clip does not apply).
+    {
+        "keywords": ["viatu", "kiatu", "shoes", "shoe", "footwear", "a pair of shoes"],
+        "concept": "shoes, sneakers, sandals or boots",
+        "taxonomy_key": "FAMILY_FOOTWEAR",
+        "compatible_keys": {"SNEAKERS", "FORMAL_SHOES", "WOMENS_HEELS_SANDALS"},
+    },
+    {
+        "keywords": ["nguo", "mavazi", "vazi", "nguo za kike", "nguo ya kike", "nguo za kiume", "clothes", "clothing",
+                     "women's clothing", "men's clothing", "apparel", "outfit", "fashion"],
+        "concept": "clothes, a dress, a shirt or trousers",
+        "taxonomy_key": "FAMILY_CLOTHING",
+        "compatible_keys": {"WOMENS_DRESS", "FABRIC_KANGA", "MENS_SUIT", "TSHIRT_CASUAL", "BUTTON_SHIRT", "JEANS_TROUSERS",
+                            "BABY_PRODUCTS"},
+    },
+    {
+        "keywords": ["mboga", "mbogamboga", "vegetables", "veggies", "mboga na matunda"],
+        "concept": "fresh vegetables or leafy greens",
+        "taxonomy_key": "FAMILY_VEGETABLES",
+        "compatible_keys": {"FRESH_PRODUCE", "LEAFY_GREENS"},
+    },
+    {
+        "keywords": ["chakula", "vyakula", "food", "foodstuff", "groceries", "vyakula vikavu"],
+        "concept": "food or groceries",
+        "taxonomy_key": "FAMILY_FOOD",
+        "compatible_keys": {"FLOUR_BAG", "RICE_GRAIN", "COOKING_OIL", "FRESH_PRODUCE", "LEAFY_GREENS", "FISH_MEAT_BREAD",
+                            "BEVERAGES", "LIVESTOCK"},
+    },
+    {
+        "keywords": ["vifaa vya umeme", "electronics", "electronic", "gadgets", "elektroniki"],
+        "concept": "electronics or gadgets",
+        "taxonomy_key": "FAMILY_ELECTRONICS",
+        "compatible_keys": {"SMARTPHONE", "LAPTOP", "PHONE_CHARGER", "HEADPHONES", "TELEVISION", "TABLET", "CAMERA",
+                            "SOLAR_PANEL", "HOME_APPLIANCE"},
+    },
 ]
 
 
@@ -361,19 +526,18 @@ def translate_swahili_concept_to_english(
             - compatible_keys: Set of taxonomy keys considered legitimate matches.
             - specific: True when a product keyword matched (mismatch checks are reliable).
     """
-    clean_text = f"{title} {description}".lower()
-
-    # Search defined Swahili and English retail mapping entries (prioritizing longest/most specific keyword)
+    # The title is the seller's claim: an item it names wins over one only the description names
+    # ("Vitabu" described as "kwa wanafunzi, bei ya unga" is books, not flour).
     best_match: Optional[Dict[str, Any]] = None
-    best_match_len: int = 0
-
-    for entry in SWAHILI_RETAIL_CONCEPT_MAPPINGS:
-        for kw in entry["keywords"]:
-            pattern = rf"\b{re.escape(kw)}\b"
-            if re.search(pattern, clean_text):
-                if len(kw) > best_match_len:
+    for clean_text in (title.lower(), f"{title} {description}".lower()):
+        best_match_len = 0
+        for entry in SWAHILI_RETAIL_CONCEPT_MAPPINGS:
+            for kw in entry["keywords"]:
+                if len(kw) > best_match_len and re.search(rf"(?<![\w'])({re.escape(kw)})(?![\w'])", clean_text):
                     best_match_len = len(kw)
                     best_match = entry
+        if best_match is not None:
+            break
 
     if best_match is not None:
         return (
@@ -388,7 +552,7 @@ def translate_swahili_concept_to_english(
         CATEGORY_FASHION: (
             "a women's dress, gown, or African print kitenge dress",
             "WOMENS_DRESS",
-            {"WOMENS_DRESS", "MENS_SUIT", "TSHIRT_CASUAL", "BUTTON_SHIRT", "JEANS_TROUSERS", "SNEAKERS", "FORMAL_SHOES", "WOMENS_HEELS_SANDALS", "HANDBAG_PURSE", "BACKPACK_BAG", "WRISTWATCH", "JEWELRY"},
+            {"WOMENS_DRESS", "MENS_SUIT", "TSHIRT_CASUAL", "BUTTON_SHIRT", "JEANS_TROUSERS", "SNEAKERS", "FORMAL_SHOES", "WOMENS_HEELS_SANDALS", "HANDBAG_PURSE", "BACKPACK_BAG", "WRISTWATCH", "JEWELRY", "FABRIC_KANGA"},
         ),
         CATEGORY_ELECTRONICS: (
             "a smartphone, mobile phone, or cellular telephone",
@@ -478,8 +642,14 @@ def _contact_signal(text: str, source: str, file: Optional[str] = None) -> Optio
                   f"{where} pushes buyers off-platform: {contacts.summary()}", file)
 
 
-def _image_signals(img: ImageAnalysis, claimed: str, source: str, file: str) -> List[Signal]:
-    """Signals from one analysed image / video frame."""
+def _image_signals(img: ImageAnalysis, claimed: str, source: str, file: str,
+                   product_photo: bool = True) -> List[Signal]:
+    """Signals from one analysed image / video frame.
+
+    ``product_photo=False`` (a shop logo, cover or profile picture) skips the two checks that
+    only make sense for a photo of the thing on sale: photo-vs-title mismatch and
+    screenshot/document. Every safety check (banned hash, nudity, contraband, OCR) still runs.
+    """
     signals: List[Signal] = []
     if img.hash_match:
         signals.append(Signal("hash", str(img.hash_match.get("reason", "BANNED_IMAGE")), DECISION_BLOCK, 1.0,
@@ -488,8 +658,14 @@ def _image_signals(img: ImageAnalysis, claimed: str, source: str, file: str) -> 
 
     nsfw = img.nsfw_probability or 0.0
     nude = img.nudenet_score or 0.0
+    # Exposed genitals, anus or female breasts at a moderate score, or two exposed body parts
+    # together, is explicit nudity on a shop listing: BLOCK, not REVIEW. Measured: a nude painting
+    # scored breast 0.55 + genitalia 0.39; no clothing, product or test photo scores any at all.
+    strong = max((v for k, v in img.nudenet_scores.items() if k in NUDENET_STRONG), default=0.0)
+    several = sum(1 for v in img.nudenet_scores.values() if v >= float(IMAGE_CFG.get("nudenet_combined_min", 0.35)))
+    explicit = strong >= float(IMAGE_CFG.get("nudenet_explicit_block_threshold", 0.45)) or several >= 2
     if (nsfw >= IMAGE_CFG["nsfw_block_threshold"] and nude >= IMAGE_CFG["nudenet_review_threshold"]) \
-            or nude >= IMAGE_CFG["nudenet_block_threshold"] or nsfw >= 0.97:
+            or nude >= IMAGE_CFG["nudenet_block_threshold"] or nsfw >= 0.97 or explicit:
         level = DECISION_BLOCK
     elif nsfw >= IMAGE_CFG["nsfw_review_threshold"] or nude >= IMAGE_CFG["nudenet_review_threshold"]:
         level = DECISION_REVIEW
@@ -507,13 +683,13 @@ def _image_signals(img: ImageAnalysis, claimed: str, source: str, file: str) -> 
         label = get_lexicon().label(cat)
         where = f" at {img.source.split('@', 1)[1]}" if "@" in img.source else ""
         detail = f"photo{where} appears to show {label} ({prob:.0%})"
-        if claimed:
+        if claimed and product_photo:
             detail += f" although the listing claims '{claimed}'"
         signals.append(Signal(source, cat, level, round(prob, 4), detail, file))
     elif img.mismatch_reliable and (img.mismatch_score or 0) >= IMAGE_CFG["clip_mismatch_threshold"]             and (img.claimed_probability or 0) <= IMAGE_CFG.get("clip_mismatch_max_claimed", 0.10):
         signals.append(Signal(source, CAT_MISMATCH, DECISION_REVIEW, img.mismatch_score or 0.0,
                               f"photo does not match the title: {img.mismatch_detail}", file))
-    if img.non_product_probability >= 0.6 and not (img.mismatch_reliable and (img.mismatch_score or 0) < 0.3):
+    if product_photo and img.non_product_probability >= 0.6 and not (img.mismatch_reliable and (img.mismatch_score or 0) < 0.3):
         signals.append(Signal(source, CAT_NON_PRODUCT, DECISION_REVIEW, img.non_product_probability,
                               "image is a screenshot/document rather than a product photo", file))
 
@@ -556,6 +732,28 @@ def _features(text_lex: LexiconResult, other_lex: List[LexiconResult], zero_shot
     return {k: round(v, 4) for k, v in feats.items()}
 
 
+_ARTICLES = re.compile(r"^(?:the|a|an)\s+", re.I)
+
+
+def resolve_title(title: str) -> Optional[Dict[str, Any]]:
+    """What an unrecognised product title names, in English, when that can be trusted.
+
+    Common English is used as it is; Swahili goes through NLLB and is trusted from
+    ``models.translation.min_confidence`` (0.44). A brand, a name or an uncertain translation
+    gives None: the photo is then not compared with the title rather than compared wrongly.
+    """
+    read = translate_title(title)
+    if read is None:
+        return None
+    english, confidence, how = read
+    if how == "translated" and confidence < float(CONFIG["models"]["translation"].get("min_confidence", 0.44)):
+        return None
+    english = _ARTICLES.sub("", english.strip().rstrip(".")).strip()
+    if len(english) < 3:
+        return None
+    return {"english": english[:80], "confidence": confidence, "how": how}
+
+
 class ContentModerationLayer1:
     """Layer 1 content moderator combining text, image and video checks."""
 
@@ -566,6 +764,7 @@ class ContentModerationLayer1:
         files: Sequence[MediaFile] = (),
         explicit_category: Optional[str] = None,
         run_text_ml: bool = True,
+        media_role: str = "product",
     ) -> Dict[str, Any]:
         """Moderate one listing.
 
@@ -576,6 +775,9 @@ class ContentModerationLayer1:
             explicit_category (Optional[str]): Seller-chosen category, inferred when omitted.
             run_text_ml (bool): Run the zero-shot text model (skipped automatically when the
                 lexicon already blocks).
+            media_role (str): ``product`` (default): the files are photos of the item on sale.
+                ``logo`` / ``cover`` / ``profile``: a shop's own pictures, and ``title`` is the
+                shop's name, so photo-vs-title mismatch and screenshot checks are skipped.
 
         Returns:
             Dict[str, Any]: Decision, reasons, Swahili seller message and per-check details.
@@ -584,10 +786,25 @@ class ContentModerationLayer1:
         lexicon = get_lexicon()
         text = f"{title}\n{description}".strip()
         category = infer_listing_category(title, description, explicit_category)
-        claimed, _, compatible, specific = translate_swahili_concept_to_english(title, description, category)
-        translation = translate_to_english(text) if not specific else None
-        if translation:
-            claimed = translation[:80]
+        claimed, primary_key, compatible, specific = translate_swahili_concept_to_english(title, description, category)
+        product_photos = media_role == "product"
+        # A title no keyword list knows is read through translation (resolve_title), so its
+        # photo is still compared with what it names: by keyword when the English names a
+        # known product type, otherwise directly against the photo (open vocabulary).
+        title_reading = resolve_title(title) if (not specific and product_photos and files) else None
+        open_vocab = False
+        translation: Optional[str] = None
+        if title_reading is not None:
+            translation = title_reading["english"]
+            claimed2, key2, compatible2, specific2 = translate_swahili_concept_to_english(translation, "", None)
+            if specific2:
+                claimed, primary_key, compatible, specific = claimed2, key2, compatible2, True
+                title_reading["matched"] = key2
+            else:
+                claimed, open_vocab = translation, True
+        if not product_photos:
+            # A logo or cover claims nothing about a product: no mismatch is possible.
+            compatible, specific = set(), False
 
         signals: List[Signal] = []
         text_lex = lexicon.analyse(text)
@@ -625,10 +842,11 @@ class ContentModerationLayer1:
                     report["error"] = str(exc)
                     media_reports.append(report)
                     continue
-                img = analyse_image(image, media.filename, claimed, compatible if specific else set())
+                img = analyse_image(image, media.filename, claimed, compatible if specific else set(),
+                                    primary_key=primary_key if specific else None, open_vocab=open_vocab)
                 analyses.append(img)
                 decoded_images.append((img, image))
-                signals.extend(_image_signals(img, claimed, "image", media.filename))
+                signals.extend(_image_signals(img, claimed, "image", media.filename, product_photos))
                 if img.ocr_text:
                     other_lex.append(lexicon.analyse(img.ocr_text))
                 report.update(img.to_dict())
@@ -637,7 +855,7 @@ class ContentModerationLayer1:
                                                            compatible if specific else set())
                 analyses.extend(video.frames)
                 for frame in video.frames:
-                    signals.extend(_image_signals(frame, claimed, "video", media.filename))
+                    signals.extend(_image_signals(frame, claimed, "video", media.filename, product_photos))
                     if frame.ocr_text:
                         other_lex.append(lexicon.analyse(frame.ocr_text))
                 if video.transcript:
@@ -664,6 +882,12 @@ class ContentModerationLayer1:
                                       "nudity models unavailable: media could not be checked automatically",
                                       ", ".join(unchecked)))
         signals = _dedupe(signals)
+        if title_reading is not None:
+            how = "translated from Swahili" if title_reading["how"] == "translated" else "English"
+            for sig in signals:
+                if sig.category == CAT_MISMATCH:
+                    sig.detail += (f" [title '{title[:60]}' read as '{title_reading['english']}', {how}"
+                                   + (f", {title_reading['confidence']:.0%} sure" if title_reading["how"] == "translated" else "") + "]")
 
         # --- text ML (skipped when the rules already block) ----------------
         zero_shot: Optional[Dict[str, float]] = None
@@ -691,8 +915,10 @@ class ContentModerationLayer1:
         contact_score = max((s.score for s in signals if s.category == CAT_CONTACT), default=0.0)
         features = _features(text_lex, other_lex, zero_shot, contact_score, analyses, bool(youth_terms))
         result: Decision = decide(signals, features)
-        return self._report(result, category, claimed, specific, text_lex, zero_shot, analyses, media_reports,
+        report = self._report(result, category, claimed, specific, text_lex, zero_shot, analyses, media_reports,
                             files, started, csam_configured)
+        report["title_reading"] = title_reading
+        return report
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -714,7 +940,7 @@ class ContentModerationLayer1:
                 zero_shot: Optional[Dict[str, float]], analyses: List[ImageAnalysis],
                 media_reports: List[Dict[str, Any]], files: Sequence[MediaFile], started: float,
                 csam_configured: bool) -> Dict[str, Any]:
-        """Assemble the response dictionary (also keeps the fields the Risk Workbench UI reads)."""
+        """Assemble the response dictionary (also keeps the older fields API clients read)."""
         worst_text = text_lex.worst()
         contraband = [(img.max_contraband, img) for img in analyses]
         top_contra = max(contraband, key=lambda c: c[0][1], default=((None, 0.0), None))
@@ -751,6 +977,8 @@ class ContentModerationLayer1:
             "seller_claimed_concept": claimed,
             "swahili_slang_risk_score": worst_text.score if worst_text else 0.0,
             "matched_slang_terms": sorted({t for c in text_lex.categories.values() for t in c.terms}),
+            # Every category a word in the listing names, weak ones included (risk_policy.py reads it).
+            "lexicon_categories": sorted(c.category for c in text_lex.categories.values() if c.score > 0),
             "obfuscation_detected": text_lex.obfuscation_detected,
             "zero_shot": zero_shot,
             "image_text_mismatch_score": round(max(mismatches, default=0.0), 4),

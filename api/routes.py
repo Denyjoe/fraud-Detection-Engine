@@ -32,6 +32,7 @@ from schemas.api_schemas import (
     TransactionRiskRequest,
     TransactionRiskResponse,
 )
+from services import review_cases
 from services.moderation_layer1 import MediaFile
 from services.moderation_orchestrator import ModerationOrchestrator
 
@@ -39,7 +40,8 @@ logger = logging.getLogger(__name__)
 
 API_CFG: Dict[str, Any] = CONFIG["api"]
 _RESPONSE_KEYS = {"decision", "score", "categories", "reasons", "seller_message_sw", "seller_message_en",
-                  "category", "checks", "processing_ms", "audit_log_id"}
+                  "category", "checks", "processing_ms", "audit_log_id", "engine_decision", "risk_score",
+                  "risk_level", "suspicious", "findings"}
 
 
 def require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
@@ -112,23 +114,47 @@ def moderate(
     seller_id: Optional[str] = Form(None),
     category: Optional[str] = Form(None),
     price_tzs: Optional[float] = Form(None, ge=0),
+    media_role: str = Form("product", pattern="^(product|logo|cover|profile)$"),
+    seller_name: Optional[str] = Form(None, max_length=200),
+    needs_review: bool = Form(False),
     orchestrator: ModerationOrchestrator = Depends(get_orchestrator),
 ) -> ModerateResponse:
     """Check a listing's text, images and videos.
 
     Returns ALLOW / REVIEW / BLOCK / ESCALATE with reasons and a Swahili seller message.
     ESCALATE means *urgent human review* (child-safety); hide the listing immediately.
+
+    ``media_role``: ``product`` (default) when the files are photos of the item on sale;
+    ``logo``, ``cover`` or ``profile`` for a shop's own pictures, with the shop's name as
+    ``title``. Those skip the photo-vs-title checks; every safety check still runs.
+
+    Every check becomes a case in the Moderation Console (``/admin``). REVIEW and ESCALATE wait
+    there for a person, and so does an ALLOW sent with ``needs_review=true`` (PamoStore's logos
+    and covers). ``seller_name`` is only shown to the reviewer.
     """
     media = read_uploads(files)
+    listing_id = listing_id or f"LIST-{uuid.uuid4().hex[:12]}"
     try:
         result = orchestrator.moderate_content(
             title=title, description=description, files=media,
-            listing_id=listing_id or f"LIST-{uuid.uuid4().hex[:12]}", seller_id=seller_id or "unknown",
-            category=category, price_tzs=price_tzs or 0.0,
+            listing_id=listing_id, seller_id=seller_id or "unknown",
+            category=category, price_tzs=price_tzs or 0.0, media_role=media_role,
         )
     except Exception:
         logger.exception("Moderation failed for listing %s", listing_id)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Moderation failed; please retry.")
+    if result.get("retry"):
+        # The nudity models could not run: an unchecked photo is never allowed, and never refused
+        # for nothing. The store keeps the listing hidden and asks again (risk_policy.py).
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Media could not be checked right now; please retry.")
+    try:
+        review_cases.record_case(
+            result, listing_id=listing_id, seller_id=seller_id or "unknown",
+            seller_name=seller_name, media_role=media_role, title=title, description=description,
+            category=category, price_tzs=price_tzs, files=media, needs_review=needs_review,
+        )
+    except Exception:  # noqa: BLE001 - the console is a record; the answer still goes back
+        logger.exception("Could not record moderation case %s", result.get("audit_log_id"))
     payload = {k: result[k] for k in _RESPONSE_KEYS}
     payload["details"] = {k: v for k, v in result.items() if k not in _RESPONSE_KEYS}
     return ModerateResponse(**payload)
@@ -320,3 +346,22 @@ def get_audit_stats(orchestrator: ModerationOrchestrator = Depends(get_orchestra
         model_type="River Incremental Pipeline (StandardScaler + LogisticRegression)",
         active_currency="TZS",
     )
+
+
+# --- Decisions made in the Moderation Console, collected by the store ---------------------
+
+@router.get("/review/decisions", summary="Console decisions the store has not acknowledged yet")
+def review_decisions(limit: int = 100) -> Dict[str, Any]:
+    """Approve/refuse decisions from ``/admin``, oldest first. The store applies each one to its
+    listing (only if the listing is still the one that was judged) and acknowledges it."""
+    return {"decisions": review_cases.pending_decisions(limit)}
+
+
+@router.post("/review/decisions/{case_id}/ack", summary="The store's outcome for one decision")
+def acknowledge_decision(case_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """``outcome``: ``applied``, ``stale`` (the listing changed since), ``not_waiting`` (already
+    decided there) or ``unknown`` (the store does not know the listing)."""
+    outcome = str((payload or {}).get("outcome", ""))
+    if outcome not in review_cases.OUTCOMES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "outcome must be one of " + ", ".join(review_cases.OUTCOMES))
+    return {"acknowledged": review_cases.acknowledge(case_id, outcome)}

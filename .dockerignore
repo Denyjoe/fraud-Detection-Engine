@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+audit_logs.db*
+*.db
+models/*.joblib
+data/feature_cache.json
+.env
+.env.*

@@ -31,6 +31,7 @@ from config.settings import (
 )
 from database.repository import AuditLogRepository
 from services.fraud_model_layer2 import OnlineFraudModelLayer2
+from services import risk_policy
 from services.moderation_layer1 import ContentModerationLayer1, MediaFile
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ class ModerationOrchestrator:
         seller_id: str = "",
         category: Optional[str] = None,
         price_tzs: float = 0.0,
+        media_role: str = "product",
     ) -> Dict[str, Any]:
         """Content-only moderation (used by ``POST /moderate``) with audit logging.
 
@@ -76,11 +78,16 @@ class ModerationOrchestrator:
             seller_id (str): Seller id (for the audit log).
             category (Optional[str]): Optional explicit category.
             price_tzs (float): Optional price, stored in the audit log.
+            media_role (str): ``product``, or ``logo`` / ``cover`` / ``profile`` for a shop's own
+                pictures (see :meth:`ContentModerationLayer1.moderate`).
 
         Returns:
             Dict[str, Any]: Layer 1 result plus ``audit_log_id``.
         """
-        result = self.layer1.moderate(title, description, files, explicit_category=category)
+        result = self.layer1.moderate(title, description, files, explicit_category=category,
+                                      media_role=media_role)
+        # Allow or refuse (decision.policy "binary"), with a risk rating either way (risk_policy.py).
+        result = risk_policy.apply(result)
         result["audit_log_id"] = self._log(listing_id, seller_id, title, price_tzs, result, result["score"],
                                            result["decision"])
         return result

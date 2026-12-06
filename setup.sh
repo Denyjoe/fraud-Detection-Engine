@@ -72,4 +72,4 @@ step "Downloading pretrained moderation models (about 2.5 GB, first run only)"
 
 printf '\n\033[32mSetup complete!\033[0m\n'
 echo "Start the server with:   bash run.sh"
-echo "Then open:               http://127.0.0.1:8000"
+echo "Then open:               http://127.0.0.1:8000/admin"

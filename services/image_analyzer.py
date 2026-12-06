@@ -49,6 +49,9 @@ NUDENET_EXPLICIT = {
     "ANUS_EXPOSED",
     "BUTTOCKS_EXPOSED",
 }
+# The most explicit of those: on a shop listing, one of these at a moderate score is a BLOCK
+# on its own (image.nudenet_explicit_block_threshold), not a REVIEW.
+NUDENET_STRONG = {"FEMALE_GENITALIA_EXPOSED", "MALE_GENITALIA_EXPOSED", "ANUS_EXPOSED", "FEMALE_BREAST_EXPOSED"}
 
 
 class ImageDecodeError(ValueError):
@@ -256,6 +259,7 @@ class ImageAnalysis:
     nsfw_probability: Optional[float] = None
     nudenet_score: Optional[float] = None
     nudenet_labels: List[str] = field(default_factory=list)
+    nudenet_scores: Dict[str, float] = field(default_factory=dict)
     contraband: Dict[str, float] = field(default_factory=dict)
     top_visual_label: Optional[str] = None
     top_visual_probability: float = 0.0
@@ -286,6 +290,7 @@ class ImageAnalysis:
             "nsfw_probability": self.nsfw_probability,
             "nudenet_score": self.nudenet_score,
             "nudenet_labels": self.nudenet_labels,
+            "nudenet_scores": self.nudenet_scores,
             "contraband": self.contraband,
             "top_contraband": cat,
             "top_contraband_probability": round(prob, 4),
@@ -328,6 +333,9 @@ def _run_nudenet(image: Image.Image, result: ImageAnalysis) -> None:
     explicit = [d for d in detections if d.get("class") in NUDENET_EXPLICIT]
     result.nudenet_score = round(max((float(d["score"]) for d in explicit), default=0.0), 4)
     result.nudenet_labels = sorted({d["class"] for d in explicit})
+    for d in explicit:
+        label = d["class"]
+        result.nudenet_scores[label] = round(max(result.nudenet_scores.get(label, 0.0), float(d["score"])), 4)
     result.checks["nudenet"] = "ok"
 
 
@@ -345,8 +353,15 @@ def _run_ocr(image: Image.Image, result: ImageAnalysis) -> None:
 
 
 def _run_clip(image: Image.Image, claimed_concept: Optional[str], compatible_keys: Set[str],
-              result: ImageAnalysis) -> None:
-    """CLIP contraband probabilities and photo-vs-claim mismatch."""
+              result: ImageAnalysis, primary_key: Optional[str] = None, open_vocab: bool = False) -> None:
+    """CLIP contraband probabilities and photo-vs-claim mismatch.
+
+    ``primary_key`` is the taxonomy key of the item the title names (e.g. WOMENS_HEELS_SANDALS).
+    ``compatible_keys`` is lenient on purpose (sandals photographed on a model in a dress), so
+    on its own a photo of only a dress passes for "sandals". With ``primary_key`` the photo is
+    also a mismatch when the named item is essentially absent (< image.clip_claimed_item_min)
+    while the photo is clearly something else (>= image.clip_other_item_dominant).
+    """
     bundle: Optional[_ClipBundle] = CLIP_MODEL.get()
     if bundle is None:
         result.checks["clip"] = CLIP_MODEL.status
@@ -362,13 +377,20 @@ def _run_clip(image: Image.Image, claimed_concept: Optional[str], compatible_key
         labels.append(claimed_concept)
     scale = bundle.model.logit_scale.exp()
     probs = (scale * image_emb @ text_emb.T).softmax(dim=-1).squeeze(0).tolist()
+    # Illegal goods are judged from the photo alone, over the fixed labels only: with the seller's
+    # own words in the comparison a vague title ("Herbs") drew probability away from "cannabis"
+    # and let the photo through (measured: 0.47 as "Herbs" against 0.72 as "majani").
+    fixed_probs = (scale * image_emb @ bundle.fixed_embeddings.T).softmax(dim=-1).squeeze(0).tolist()
 
     contraband: Dict[str, float] = {}
     product: Dict[str, float] = {}
     claimed_prob = 0.0
-    for (kind, key), prob in zip(kinds, probs):
+    for (kind, key), prob in zip(bundle.fixed_prompts, fixed_probs):
         if kind == "contraband":
             contraband[key] = contraband.get(key, 0.0) + prob
+    for (kind, key), prob in zip(kinds, probs):
+        if kind == "contraband":
+            continue
         elif kind == "product":
             product[key] = prob
         elif kind == "claimed":
@@ -392,6 +414,39 @@ def _run_clip(image: Image.Image, claimed_concept: Optional[str], compatible_key
             f"photo looks like '{FINE_GRAINED_VISUAL_TAXONOMY[best_key]['label']}' ({best:.0%}) "
             f"rather than the claimed '{claimed_concept}' ({claimed_group:.0%})"
         )
+    if primary_key and compatible_keys and primary_key in FINE_GRAINED_VISUAL_TAXONOMY:
+        item = claimed_prob + product.get(primary_key, 0.0)
+        others = {k: p for k, p in product.items()
+                  if k != primary_key and not FINE_GRAINED_VISUAL_TAXONOMY[k]["is_non_product"]}
+        if others:
+            other_key = max(others, key=others.get)
+            other = others[other_key]
+            if item < float(IMAGE_CFG.get("clip_claimed_item_min", 0.02)) \
+                    and other >= float(IMAGE_CFG.get("clip_other_item_dominant", 0.90)):
+                result.claimed_probability = round(item, 4)
+                result.mismatch_score = round(other / (other + item + 1e-9), 4)
+                result.mismatch_reliable = True
+                result.mismatch_detail = (
+                    f"photo shows '{FINE_GRAINED_VISUAL_TAXONOMY[other_key]['label']}' ({other:.0%}) "
+                    f"and not the claimed '{claimed_concept}' ({item:.0%})"
+                )
+    if open_vocab and claimed_concept and not compatible_keys:
+        # A title read through translation that names no known product type ("leaves", "curtains"):
+        # its own words are compared with the photo. A mismatch only when they are essentially absent
+        # while the photo is clearly a known product type (the same two thresholds as above).
+        others = {k: p for k, p in product.items() if not FINE_GRAINED_VISUAL_TAXONOMY[k]["is_non_product"]}
+        if others:
+            other_key = max(others, key=others.get)
+            other = others[other_key]
+            result.claimed_probability = round(claimed_prob, 4)
+            if claimed_prob < float(IMAGE_CFG.get("clip_claimed_item_min", 0.02)) \
+                    and other >= float(IMAGE_CFG.get("clip_other_item_dominant", 0.90)):
+                result.mismatch_score = round(other / (other + claimed_prob + 1e-9), 4)
+                result.mismatch_reliable = True
+                result.mismatch_detail = (
+                    f"photo shows '{FINE_GRAINED_VISUAL_TAXONOMY[other_key]['label']}' ({other:.0%}) "
+                    f"and not '{claimed_concept}' ({claimed_prob:.0%})"
+                )
     result.checks["clip"] = "ok"
 
 
@@ -420,6 +475,8 @@ def analyse_image(
     claimed_concept: Optional[str] = None,
     compatible_keys: Optional[Set[str]] = None,
     run_ocr: bool = True,
+    primary_key: Optional[str] = None,
+    open_vocab: bool = False,
 ) -> ImageAnalysis:
     """Run every enabled image check on one image.
 
@@ -448,7 +505,7 @@ def analyse_image(
     steps = [
         ("nsfw_classifier", lambda: _run_nsfw(image, result)),
         ("nudenet", lambda: _run_nudenet(image, result)),
-        ("clip", lambda: _run_clip(image, claimed_concept, compatible_keys or set(), result)),
+        ("clip", lambda: _run_clip(image, claimed_concept, compatible_keys or set(), result, primary_key, open_vocab)),
     ]
     if run_ocr:
         steps.append(("ocr", lambda: _run_ocr(image, result)))

@@ -11,8 +11,10 @@ can send a listing to REVIEW.
 """
 
 import logging
+import math
+from functools import lru_cache
 import re
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from config.settings import CONFIG
 from services.model_registry import pipeline_device, register
@@ -70,41 +72,89 @@ def _load_zero_shot():
 
 
 def _load_translator():
-    """Build the NLLB Swahili->English translation pipeline."""
-    from transformers import pipeline
+    """NLLB-200 (Swahili -> English) as a tokenizer and model, on the CPU by default
+    (``models.translation.device``): titles are short (~1 s each) and the GPU stays free
+    for the image models. Kept as model + tokenizer so a translation comes with its own
+    confidence (:func:`translate_title`)."""
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-    return pipeline(
-        "translation",
-        model=CONFIG["models"]["translation"]["name"],
-        src_lang="swh_Latn",
-        tgt_lang="eng_Latn",
-        device=pipeline_device(),
-    )
+    cfg = CONFIG["models"]["translation"]
+    tokenizer = AutoTokenizer.from_pretrained(cfg["name"], src_lang="swh_Latn")
+    model = AutoModelForSeq2SeqLM.from_pretrained(cfg["name"])
+    device = cfg.get("device", "cpu")
+    if device != "cpu":
+        model = model.to(pipeline_device() if device == "auto" else device)
+    model.eval()
+    return tokenizer, model
 
 
 ZERO_SHOT = register("text_zero_shot", _load_zero_shot, "multilingual zero-shot NLI")
 TRANSLATOR = register("translation", _load_translator, "NLLB Swahili->English")
 
 
-def translate_to_english(text: str) -> Optional[str]:
-    """Translate Swahili text to English when the translator is enabled.
-
-    Parameters:
-        text (str): Swahili (or mixed) text.
-
-    Returns:
-        Optional[str]: English translation, or None when unavailable / not Swahili.
-    """
-    if not text.strip() or not looks_swahili(text):
+def _generate(text: str, max_new_tokens: int = 64) -> Optional[Tuple[str, float]]:
+    bundle = TRANSLATOR.get()
+    if bundle is None:
         return None
-    model = TRANSLATOR.get()
-    if model is None:
-        return None
+    tokenizer, model = bundle
+    import torch
+
     try:
-        return str(model(text[:600], max_length=256)[0]["translation_text"])
+        inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=128).to(model.device)
+        with torch.no_grad():
+            out = model.generate(**inputs, forced_bos_token_id=tokenizer.convert_tokens_to_ids("eng_Latn"),
+                                 max_new_tokens=max_new_tokens, num_beams=4, output_scores=True,
+                                 return_dict_in_generate=True)
+        return (tokenizer.decode(out.sequences[0], skip_special_tokens=True).strip(),
+                round(math.exp(float(out.sequences_scores[0])), 4))
     except Exception as exc:
         logger.warning("Translation failed: %s", exc)
         return None
+
+
+def translate_to_english(text: str) -> Optional[str]:
+    """Translate Swahili text to English when the translator is enabled (None otherwise)."""
+    if not text.strip() or not looks_swahili(text):
+        return None
+    out = _generate(text[:600], max_new_tokens=256)
+    return out[0] if out else None
+
+
+def english_words(text: str, min_zipf: float = 3.0) -> bool:
+    """True when every word of 3+ letters is common English (``wordfreq``, Zipf >= ``min_zipf``).
+
+    Measured: leather 4.4, boots 4.3, curtains 3.7, fertilizer 3.4; tecno 1.9, azam 2.7,
+    kanga 2.2, kariakoo / majani / vitabu 0. A brand or a Swahili word is not English.
+    """
+    try:
+        from wordfreq import zipf_frequency
+    except ImportError:
+        return False
+    words = [w for w in re.findall(r"[a-zA-Z]+", text) if len(w) >= 3]
+    return bool(words) and all(zipf_frequency(w.lower(), "en") >= min_zipf for w in words)
+
+
+@lru_cache(maxsize=4096)
+def translate_title(title: str) -> Optional[Tuple[str, float, str]]:
+    """What a product title names, in English: ``(english, confidence, how)``.
+
+    ``how`` is ``english`` (already common English words) or ``translated`` (NLLB, with its own
+    sequence probability as confidence). None when the translator is off, the output is a
+    copy of the input (a brand or a name: "Tecno", "Kariakoo"), or a question ("What is it?":
+    the model did not know the word).
+    """
+    clean = " ".join(title.split())[:120]
+    if not clean:
+        return None
+    if english_words(clean):
+        return clean, 1.0, "english"
+    out = _generate(clean, max_new_tokens=24)
+    if out is None:
+        return None
+    english, conf = out
+    if not english or english.lower().strip(" .!") == clean.lower().strip(" .!") or english.endswith("?"):
+        return None
+    return english, conf, "translated"
 
 
 def zero_shot_scores(text: str) -> Optional[Dict[str, float]]:
@@ -131,3 +181,4 @@ def zero_shot_scores(text: str) -> Optional[Dict[str, float]]:
         return None
     by_label = dict(zip(out["labels"], out["scores"]))
     return {cat: round(float(by_label[label]), 4) for cat, label in ZERO_SHOT_LABELS.items()}
+

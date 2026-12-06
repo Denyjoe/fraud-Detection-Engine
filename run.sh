@@ -4,8 +4,9 @@
 # Usage:
 #   bash run.sh                 # http://127.0.0.1:8000
 #   PORT=8080 bash run.sh       # custom port
-#   HOST=0.0.0.0 bash run.sh    # expose on your network (trusted networks only:
-#                               # the API has no authentication yet)
+#   MODERATION_API_KEY=... HOST=0.0.0.0 bash run.sh
+#                               # reachable from other machines: refuses to start
+#                               # without MODERATION_API_KEY
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -18,11 +19,24 @@ if [[ ! -x "$VENV_PY" ]]; then
   exit 1
 fi
 
+if [[ "$HOST" != "127.0.0.1" && "$HOST" != "localhost" ]]; then
+  # Reachable from other machines: the API key is required, not optional.
+  export MODERATION_REQUIRE_API_KEY=1
+  if [[ -z "${MODERATION_API_KEY:-}" ]]; then
+    echo "ERROR: HOST=$HOST exposes the API. Set MODERATION_API_KEY (openssl rand -hex 32) first." >&2
+    exit 1
+  fi
+fi
+
 if [[ ! -f "models/fraud_model.joblib" ]]; then
   echo "No trained model found - training one now (takes a few seconds)..."
   "$VENV_PY" generate_synthetic_data.py
 fi
 
+# Load every model before the first request, so the first seller to save a
+# listing does not wait ~10 s for them (MODERATION_WARMUP=0 to start faster).
+export MODERATION_WARMUP="${MODERATION_WARMUP:-1}"
+
 echo "Starting server on http://$HOST:$PORT  (press Ctrl+C to stop)"
-echo "First start downloads the vision model (~600 MB) and can take a few minutes."
+echo "Loading the models first (about 30 s); it answers once 'Application startup complete' shows."
 exec "$VENV_PY" -m uvicorn main:app --host "$HOST" --port "$PORT"

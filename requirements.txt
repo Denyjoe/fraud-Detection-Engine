@@ -33,6 +33,9 @@ imageio-ffmpeg==0.8.1
 # --- Text ---
 rapidfuzz==3.14.6
 
+# --- Reading product titles (services/text_classifier.translate_title): is a word common English? ---
+wordfreq==3.1.1
+
 # --- Tests ---
 pytest==9.2.0
 httpx==0.28.1

@@ -88,10 +88,12 @@ def test_moderate_video_frames(client: TestClient, tmp_path: Path) -> None:
     assert media["type"] == "video" and media["frames_analysed"] >= 4
 
 
-def test_unreadable_image_goes_to_review(client: TestClient) -> None:
-    """Corrupt uploads are not silently accepted."""
+def test_unreadable_image_is_refused(client: TestClient) -> None:
+    """Corrupt uploads are not silently accepted: what cannot be checked is refused (binary policy)."""
     res = client.post("/moderate", data={"title": "Gauni"}, files=[("files", ("bad.jpg", b"not an image", "image/jpeg"))])
-    assert res.json()["decision"] == DECISION_REVIEW
+    body = res.json()
+    assert body["engine_decision"] == DECISION_REVIEW
+    assert body["decision"] == DECISION_BLOCK and body["categories"] == ["UNREADABLE_FILE"]
 
 
 def test_upload_limits(client: TestClient, monkeypatch) -> None:

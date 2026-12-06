@@ -3,9 +3,18 @@
 
   "device": "auto",
 
+  "_category_aliases": "A store's own category names mapped onto the engine's six (fashion, electronics, groceries, home_goods, beauty, general). These are PamoStore's (web/src/pamostore/buyer/ui.tsx, CATS).",
+  "category_aliases": {
+    "dress": "fashion", "outer": "fashion", "bags": "fashion", "sandals": "fashion", "shoes": "fashion",
+    "wrap": "fashion", "kanga": "fashion", "jewellery": "fashion",
+    "beauty": "beauty", "food": "groceries", "home": "home_goods",
+    "ebook": "general", "digital": "general", "other": "general"
+  },
+
   "models": {
     "text_zero_shot": {"enabled": true, "name": "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"},
-    "translation": {"enabled": false, "name": "facebook/nllb-200-distilled-600M"},
+    "_translation": "NLLB-200 reads product titles the keyword lists do not know (Swahili -> English) so the photo can still be compared with them (moderation_layer1.resolve_title). CPU by default: titles are short and the GPU stays free for the image models. A translation below min_confidence is not trusted (measured: correct ones 0.45-0.88, wrong ones such as kanga -> 'the monkey' 0.25-0.43).",
+    "translation": {"enabled": true, "name": "facebook/nllb-200-distilled-600M", "device": "cpu", "min_confidence": 0.44},
     "clip": {"enabled": true, "name": "openai/clip-vit-base-patch32"},
     "nsfw_classifier": {"enabled": true, "name": "Falconsai/nsfw_image_detection"},
     "nudenet": {"enabled": true},
@@ -25,10 +34,17 @@
     "nsfw_review_threshold": 0.55,
     "nudenet_block_threshold": 0.60,
     "nudenet_review_threshold": 0.40,
+    "_nudenet_explicit": "BLOCK when exposed genitals, anus or female breasts score at least nudenet_explicit_block_threshold, or two exposed body parts each score at least nudenet_combined_min. Measured: a nude painting scored breast 0.55 + genitalia 0.39; no clothing or product photo scores any.",
+    "nudenet_explicit_block_threshold": 0.45,
+    "nudenet_combined_min": 0.35,
     "clip_contraband_block_threshold": 0.75,
     "clip_contraband_review_threshold": 0.50,
     "clip_mismatch_threshold": 0.70,
     "clip_mismatch_max_claimed": 0.10,
+    "_clip_claimed_item": "A photo is also a mismatch when the item the title names scores below clip_claimed_item_min while something else scores at least clip_other_item_dominant (a dress photo titled 'sandals'). Measured: a real phone photo scores 0.05 as a phone (CLIP confuses phones and tablets), so keep the minimum below that.",
+    "clip_claimed_item_min": 0.02,
+    "clip_other_item_dominant": 0.90,
+    "_clip_open_vocabulary": "A title no keyword list knows, read through translation, is compared with the photo directly: a mismatch when the photo shows a known product type at least clip_other_item_dominant and the title's own words score below clip_claimed_item_min.",
     "phash_max_distance": 6,
     "youth_age_buckets": ["0-2", "3-9", "10-19"],
     "youth_probability_threshold": 0.35,
@@ -42,6 +58,12 @@
   },
 
   "decision": {
+    "_policy": "binary: every listing is allowed or refused at once, nothing waits for a person; allowed listings with findings are marked suspicious with a 0-100 risk rating (services/risk_policy.py). tiered: the original ALLOW / REVIEW / BLOCK / ESCALATE.",
+    "policy": "binary",
+    "_binary_block_categories": "Under the binary policy, REVIEW-level evidence of these (from a rule or an image model, never the text model alone) refuses the listing.",
+    "binary_block_categories": ["DRUGS", "SEXUAL", "WEAPONS", "WILDLIFE", "FINANCIAL_FRAUD", "BANNED_TZ", "UNREADABLE_FILE"],
+    "_binary_model_backed_min": "Binary policy: an ambiguous prohibited word ('gun', 'weed') is refused when the text model reads the listing as that category at least this sure. Measured: 'Gun' 0.94, 'Weed' 0.93; 'Spray gun ya rangi' 0.85, 'Weed killer' 0.76.",
+    "binary_model_backed_min": 0.90,
     "block_score": 0.80,
     "review_score": 0.35,
     "review_when_media_unchecked": true,

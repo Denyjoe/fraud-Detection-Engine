@@ -17,12 +17,14 @@ from typing import AsyncGenerator
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from api.admin import router as admin_router
 from api.routes import get_orchestrator, moderation_router, router
 from config.settings import CONFIG, DEFAULT_DB_FILE, enable_utf8_console
 from database.db import init_db
+from services.review_cases import init_cases
 from services import model_registry
 from services.child_safety import csam_matcher_configured
 from services.fusion import meta_model_status
@@ -48,10 +50,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     logger.info("Initializing Tanzanian Fraud Moderation Engine (device: %s)...", model_registry.get_device())
     init_db(DEFAULT_DB_FILE)
+    init_cases(DEFAULT_DB_FILE)
     get_lexicon()
     get_orchestrator()
     if not os.getenv("MODERATION_API_KEY"):
+        # On its own server (Dockerfile, or run.sh with a non-local HOST) a missing key is
+        # an open API on the internet: refuse to start rather than warn.
+        if os.getenv("MODERATION_REQUIRE_API_KEY", "").lower() in ("1", "true", "yes"):
+            raise RuntimeError("MODERATION_REQUIRE_API_KEY is set but MODERATION_API_KEY is empty: refusing to start.")
         logger.warning("MODERATION_API_KEY is not set: the API accepts unauthenticated requests.")
+    elif len(os.getenv("MODERATION_API_KEY", "")) < 32:
+        logger.warning("MODERATION_API_KEY is shorter than 32 characters: use a long random key (openssl rand -hex 32).")
     if not csam_matcher_configured():
         logger.warning("CSAM hash matching (PhotoDNA / Thorn Safer) is NOT configured. Connect it before launch.")
     if os.getenv("MODERATION_WARMUP", "").lower() in ("1", "true", "yes"):
@@ -82,15 +91,13 @@ if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.include_router(moderation_router)
 app.include_router(router)
+app.include_router(admin_router)
 
 
-@app.get("/", include_in_schema=False, response_model=None)
-async def serve_workbench() -> FileResponse | JSONResponse:
-    """Serve the interactive Risk Workbench UI (static/index.html)."""
-    index_file = STATIC_DIR / "index.html"
-    if not index_file.exists():
-        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"message": "Workbench UI not found."})
-    return FileResponse(str(index_file))
+@app.get("/", include_in_schema=False)
+async def root() -> RedirectResponse:
+    """The engine's only page is the dashboard (PamoStore calls the API; there is no separate test UI)."""
+    return RedirectResponse("/admin", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
 
 @app.get("/health", tags=["Health"])

@@ -14,7 +14,7 @@ Moderation and fraud service for a **Tanzanian online store**. Every listing (ti
 ## Contents
 - [What it detects](#what-it-detects) · [How it works](#how-it-works)
 - [Install](#install) · [Download models](#download-models) · [GPU](#gpu-nvidia)
-- [CLI](#cli-usage) · [REST API](#rest-api) · [Java example](#java-example)
+- [CLI](#cli-usage) · [REST API](#rest-api) · [Java example](#java-example) · [PamoStore & deployment](#pamostore-and-deployment-on-its-own-server)
 - [Adding slang](#adding-new-slang-no-code-changes) · [Banning an image](#banning-a-specific-image)
 - [Train & evaluate](#training-and-evaluation) · [Tuning thresholds](#tuning-thresholds)
 - [Child safety (mandatory before launch)](#child-safety-mandatory-before-launch)
@@ -121,7 +121,7 @@ Interactive docs: `http://127.0.0.1:8000/docs`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/moderate` | **Main endpoint for your backend.** Multipart: `title` (required), `description`, `files` (repeat for each image/video), optional `listing_id`, `seller_id`, `category`, `price_tzs` |
+| `POST` | `/moderate` | **Main endpoint for your backend.** Multipart: `title` (required), `description`, `files` (repeat for each image/video), optional `listing_id`, `seller_id`, `category`, `price_tzs`, `media_role` (`product` default; `logo` / `cover` / `profile` for a shop's own pictures) |
 | `GET` | `/health` | Service status, device, per-model status, meta-model, CSAM integration |
 | `POST` | `/api/v1/moderate-listing` | Listing + seller history (JSON, base64 image) → content checks + Layer 2 risk |
 | `POST` | `/api/v1/moderate-listing-upload` | Same, multipart (`image` and/or `files`) |
@@ -173,6 +173,110 @@ String json = client.moderate(Map.of("title", title, "description", description,
 
 ---
 
+## PamoStore and deployment on its own server
+
+PamoStore calls `POST /moderate` from its backend for every product (title, description,
+category, price, photos) and every shop name, logo and cover. Its side is documented in
+PamoStore's `docs/moderation.md`.
+
+* **`media_role`**: `product` (default) when the files are photos of the item on sale. For a
+  shop's `logo`, `cover` or `profile`, pass the shop's name as `title`: the photo-vs-title
+  mismatch and screenshot checks are skipped (a logo never "matches" a product), and every
+  safety check (nudity, contraband, banned hashes, OCR, child safety) still runs.
+* **Categories**: a store's own category names map onto the engine's six through
+  `category_aliases` in `config/config.json` (PamoStore's `dress`, `kanga`, `food`, `home` …).
+* **Files are named back**: each reason's `file` is the filename the caller sent; PamoStore
+  sends each photo's storage name so it knows which photo was blocked.
+
+On its own server the engine **refuses to start without `MODERATION_API_KEY`**
+(`MODERATION_REQUIRE_API_KEY=1`, set by the Dockerfile and by `run.sh` when `HOST` is not
+local):
+
+```bash
+docker build -t pamostore-moderation .                           # CPU
+docker build -t pamostore-moderation --build-arg TORCH_INDEX= .   # NVIDIA GPU (then docker run --gpus all)
+docker run -d --restart unless-stopped -p 127.0.0.1:8000:8000 \
+  -e MODERATION_API_KEY="$(openssl rand -hex 32)" -v moderation-data:/data pamostore-moderation
+```
+
+The models are baked into the image (it starts offline); the audit log and the fraud model
+live in the `/data` volume. Put HTTPS in front (Caddy, nginx or a load balancer): the key must
+not cross the internet in clear text. Give PamoStore the same key as its `MODERATION_API_KEY`
+secret and the HTTPS address as `MODERATION_URL`.
+
+## Allow or refuse: the binary policy (`decision.policy`)
+
+With `"policy": "binary"` in `config/config.json` (the default for PamoStore), `POST /moderate`
+answers only **ALLOW** or **BLOCK** (and ESCALATE for child safety). Nothing waits for a person
+(`services/risk_policy.py`):
+
+* **BLOCK**: any BLOCK signal, and REVIEW-level evidence of a category in
+  `decision.binary_block_categories` found by a rule or an image model (never the text model
+  alone): nudity, drugs and drug slang, weapons, wildlife, counterfeit money and documents,
+  products banned in Tanzania, contraband in a photo, an unreadable file.
+* **ALLOW, suspicious**: everything else that the checks graded REVIEW: photo/title mismatch,
+  off-platform contact, screenshots, scam or stolen-device wording, the text model alone,
+  several weak signals together. The listing goes live; the answer says `suspicious: true`.
+* Nudity models unavailable: **HTTP 503**, so the store retries. An unchecked photo is never
+  allowed.
+
+Every answer also carries `engine_decision` (what the checks graded), `risk_score` (0–100),
+`risk_level` (low < 30, medium < 60, high < 85, critical) and `findings`: each one labelled,
+with its own risk, the detail, *why it matters* and *what to do*. `"policy": "tiered"` restores
+the original four outcomes.
+
+## How a photo is compared with its title
+
+1. **Word lists** (`SWAHILI_RETAIL_CONCEPT_MAPPINGS`, Swahili and English, singular and plural):
+   the title names a product type ("vitabu" → books). The title wins over the description.
+   General words name a **family** ("viatu" → any shoe, "nguo" → any garment, "mboga" → any
+   vegetable): a photo matches if it shows any member.
+2. **Translation** for a title no list knows: NLLB-200 (Swahili → English, on the CPU) reads it
+   ("majani" → "leaves", "pazia" → "curtains"); common English (`wordfreq`) is used as it is. A
+   translation is trusted from 0.44 confidence (`models.translation.min_confidence`; correct ones
+   measured 0.45-0.88, wrong ones such as "kanga" → "the monkey" 0.25-0.43). Brands and names
+   ("Azam", "Tecno") are not guessed at. The English is looked up in the word lists again.
+3. **Open vocabulary**: if the English names no known type, its own words are compared with the
+   photo. A mismatch is marked only when they score below 2 % while the photo is clearly (90 %+)
+   a known product type.
+
+Measured on real photos: 32 of 32 honest listings clean, 19 of 19 mismatches caught
+(`tests/test_pamostore.py`). Illegal goods (drugs, weapons, wildlife) are judged from the photo
+alone, so no title can dilute them.
+
+## Fraud dashboard (`/admin`)
+
+Every `POST /moderate` is kept as a case and shown at **`/admin`**:
+
+* **Overview**: totals for the period, checks per day by outcome, risk spread, why listings
+  were refused, why they were marked suspicious, the riskiest shops, the latest alerts.
+* **Activity**: every check, filterable by outcome, kind, risk and text. A check opens with its
+  risk rating, findings explained, photos (sexual ones blurred until clicked, flagged ones
+  outlined; no images or reasons kept for ESCALATE) and per-photo model scores.
+* **Sellers**: each shop rated 0–100 (trusted, watch, high risk, critical) with the reason.
+  One refusal puts a shop at 70 or more.
+* **Reports**: any date range, as a printable report (print or save as PDF) or as CSV
+  (`/admin/api/report.csv`, with formula cells neutralised).
+* **How decisions work**: the policy, in plain words.
+
+Charts use Chart.js 4 (MIT), served from `static/vendor/`: the page loads nothing from other
+sites. The data behind it: `/admin/api/analytics`, `/admin/api/sellers`, `/admin/api/report`,
+`/admin/api/cases?outcome=&min_risk=&seller=`.
+
+Under the tiered policy, cases that need a person (REVIEW, ESCALATE, and checks sent with
+`needs_review=true`) can be approved or refused from the case. The store collects decisions
+with its API key and acknowledges each one:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/review/decisions` | decisions not yet acknowledged, oldest first |
+| `POST` | `/api/v1/review/decisions/{case_id}/ack` | `{"outcome": "applied" \| "stale" \| "not_waiting" \| "unknown"}` |
+
+Sign-in is HTTP Basic, separate from the API key: `MODERATION_ADMIN_USER` (default `admin`)
+and `MODERATION_ADMIN_PASSWORD`. Without a password the console opens only on this machine;
+with `MODERATION_REQUIRE_API_KEY=1` (Docker, or `run.sh` off localhost) it stays closed until a
+password is set. Cases live in the audit database (`moderation_cases`, `case_thumbnails`).
+
 ## Adding new slang (no code changes)
 
 Edit **`config/lexicon.json`** and restart the server (`python moderate.py reload-lexicon` checks the file first). Per category:
@@ -221,8 +325,10 @@ All in `config/config.json` (restart after editing):
 |---|---|---|
 | `image.nsfw_block_threshold`, `nudenet_block_threshold` | 0.85 / 0.60 | raise → fewer nudity blocks (more go to REVIEW) |
 | `image.nsfw_review_threshold`, `nudenet_review_threshold` | 0.55 / 0.40 | lower → catch more borderline images |
+| `image.nudenet_explicit_block_threshold`, `nudenet_combined_min` | 0.45 / 0.35 | BLOCK (not REVIEW) when exposed genitals, anus or female breasts score ≥ the first, or two exposed body parts each score ≥ the second |
 | `image.clip_contraband_block_threshold` / `_review_threshold` | 0.75 / 0.50 | photo-of-drugs/guns/ivory confidence |
 | `image.clip_mismatch_threshold`, `clip_mismatch_max_claimed` | 0.70 / 0.10 | photo-vs-title mismatch strictness |
+| `image.clip_claimed_item_min`, `clip_other_item_dominant` | 0.02 / 0.90 | a photo where the named item is absent (< min) and something else dominates (≥ dominant) is a mismatch, e.g. a dress photo titled "sandals". Keep the min below 0.05: a real phone scores about 0.05 as a phone |
 | `text.zero_shot_review_threshold`, `zero_shot_max_normal` | 0.95 / 0.15 | when the text model alone sends to REVIEW |
 | `decision.review_score` | 0.35 | several weak signals together → REVIEW |
 | `decision.meta_min_review_threshold`, `meta_min_block_threshold` | 0.50 / 0.85 | safety floors: trained meta-model thresholds are never used below these (a small training set produced 0.29/0.32 in testing and over-flagged faux-leather listings) |
@@ -249,12 +355,12 @@ python -m pytest tests/test_components.py   # fast unit tests (seconds)
 * `tests/test_listings.py`: **94 labelled Tanzanian listings** (`tests/data/test_listings.csv`, Swahili/English/mixed): 45 legitimate (including tricky ones such as unga wa sembe, glue gun, Kobe shoes, toy water gun, sukuma wiki photo) and 49 violating (obfuscated slang, contraband photos under innocent titles, contact numbers, photo mismatch …). Legit must be `ALLOW`, BLOCK-labelled must be `BLOCK`.
 * `tests/test_components.py` (47 tests): normaliser, lexicon, false-positive protections, contacts, fusion, ESCALATE rule, CSAM interface.
 * `tests/test_api_media.py`: `POST /moderate`, multi-file, video frames, unreadable files, hash blocklist, API key, upload limits, `/health`.
-* `test_system.py`: the original end-to-end suite (Layer 2, feedback loop, workbench UI).
+* `test_system.py`: the original end-to-end suite (Layer 2, feedback loop, API).
 
 Tests use a temporary database and a copy of the Layer 2 model (`conftest.py`), so your real `audit_logs.db` and `models/fraud_model.joblib` are not modified. Test photos are public Wikimedia Commons images (`tests/assets/SOURCES.md`).
 
 ## Security
-* Set **`MODERATION_API_KEY`**: every endpoint except `/health` and the workbench UI then requires the header `X-API-Key`. Without it the server logs a warning and accepts anonymous requests, so keep it bound to `127.0.0.1` or a private network. The Risk Workbench UI does not send a key; use it only for local testing.
+* Set **`MODERATION_API_KEY`** (32+ random characters): every endpoint except `/health` then requires the header `X-API-Key` (the dashboard at `/admin` has its own sign-in; `/` redirects to it). Without it the server logs a warning and accepts anonymous requests, so keep it bound to `127.0.0.1` or a private network; with `MODERATION_REQUIRE_API_KEY=1` (Docker, or `run.sh` with a non-local `HOST`) it refuses to start instead.
 * CORS is off by default; add your web origins to `api.cors_origins` only if browsers call the API directly.
 * Uploads are limited in count and size, images are capped at 40 MP (decompression-bomb guard), and errors never return internal exception text.
 * `/api/v1/feedback` changes the online model, so call it only from your trusted backend.
@@ -295,5 +401,6 @@ Tests use a temporary database and a copy of the Layer 2 model (`conftest.py`), 
 ├── data/                        # train_listings.csv, hash_blocklist.json
 ├── tests/                       # pytest suites, 94-listing test CSV, test photos
 ├── examples/java/ModerationClient.java
-└── static/                      # Risk Workbench UI
+├── Dockerfile                   # the engine on its own server (PamoStore)
+└── static/                      # the dashboard (/admin): admin.html, admin.js, admin.css, vendor/
 ```

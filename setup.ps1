@@ -107,4 +107,4 @@ if ($LASTEXITCODE -ne 0) { Write-Host "Some models failed to download; those che
 Write-Host ""
 Write-Host "Setup complete!" -ForegroundColor Green
 Write-Host "Start the server with:   powershell -ExecutionPolicy Bypass -File .\run.ps1"
-Write-Host "Then open:               http://127.0.0.1:8000"
+Write-Host "Then open:               http://127.0.0.1:8000/admin"

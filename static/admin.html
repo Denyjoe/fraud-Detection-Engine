@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Fraud &amp; Moderation · PamoStore</title>
+  <link rel="icon" type="image/svg+xml" href="/static/brand/pamostore-icon.svg">
+  <link rel="stylesheet" href="/static/admin.css">
+  <!-- Chart.js 4 (MIT), served from this engine: a page showing what sellers upload loads nothing from other sites. -->
+  <script src="/static/vendor/chart.umd.min.js" defer></script>
+  <script src="/static/admin.js" defer></script>
+</head>
+<body>
+  <aside class="side" aria-label="Sections">
+    <div class="brand">
+      <img class="brand__logo" src="/static/brand/pamostore-icon.svg" alt="" width="36" height="36">
+      <div>
+        <div class="brand__name">PamoStore</div>
+        <div class="brand__sub">Fraud &amp; Moderation</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav">
+      <a href="#overview" data-page="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6V11h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg>Overview</a>
+      <a href="#activity" data-page="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>Activity<span class="nav__n" id="nav-alerts" hidden></span></a>
+      <a href="#sellers" data-page="sellers"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9l1.5-5h13L20 9M4 9v11h16V9M4 9h16M9 20v-6h6v6"/></svg>Sellers</a>
+      <a href="#reports" data-page="reports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></svg>Reports</a>
+      <a href="#policy" data-page="policy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>How decisions work</a>
+    </nav>
+    <div class="side__foot">
+      <div class="engine" id="engine-status" aria-live="polite"></div>
+      <div class="side__user"><span id="who">…</span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div id="stale-warning" class="banner banner--bad" role="alert" hidden>
+      <strong>The engine is running older code than this page.</strong>
+      Restart it so the ratings, filters and charts work: in its terminal press Ctrl-C, then run <code>bash run.sh</code>.
+    </div>
+
+    <header class="head">
+      <div>
+        <h1 class="head__title" id="page-title">Overview</h1>
+        <p class="head__sub" id="page-sub"></p>
+      </div>
+      <div class="head__tools">
+        <label class="period">
+          <span>Period</span>
+          <select id="period">
+            <option value="1">Today</option>
+            <option value="7">Last 7 days</option>
+            <option value="14" selected>Last 14 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn--line" id="refresh" title="Refresh now">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Refresh
+        </button>
+        <span class="head__updated" id="updated"></span>
+      </div>
+    </header>
+
+    <!-- ── Overview ─────────────────────────────────────────────── -->
+    <section class="page" id="page-overview" data-title="Overview" data-sub="Every listing, photo, logo and shop name PamoStore sellers send is checked before buyers see it. Nothing waits for a person: it is allowed or refused at once.">
+      <div class="kpis" id="kpis"></div>
+      <div class="grid grid--2-1">
+        <div class="panel">
+          <div class="panel__head"><h2>Checks per day</h2><span class="panel__note">by outcome</span></div>
+          <div class="chart chart--tall"><canvas id="chart-daily" role="img" aria-label="Checks per day by outcome"></canvas></div>
+        </div>
+        <div class="panel">
+          <div class="panel__head"><h2>Risk spread</h2><span class="panel__note">every check, 0–100</span></div>
+          <div id="risk-spread"></div>
+        </div>
+      </div>
+      <div class="grid grid--2">
+        <div class="panel">
+          <div class="panel__head"><h2>Why listings were refused</h2><span class="panel__note" id="found-in"></span></div>
+          <div class="chart"><canvas id="chart-blocked" role="img" aria-label="Refusals by reason"></canvas></div>
+          <p class="panel__empty" id="blocked-empty" hidden>Nothing refused in this period.</p>
+        </div>
+        <div class="panel">
+          <div class="panel__head"><h2>Why listings were marked suspicious</h2><span class="panel__note">allowed, but watched</span></div>
+          <div class="chart"><canvas id="chart-flagged" role="img" aria-label="Suspicious listings by reason"></canvas></div>
+          <p class="panel__empty" id="flagged-empty" hidden>Nothing suspicious in this period.</p>
+        </div>
+      </div>
+      <div class="grid grid--2">
+        <div class="panel">
+          <div class="panel__head"><h2>Riskiest sellers</h2><a class="link" href="#sellers">All sellers →</a></div>
+          <div id="top-sellers"></div>
+        </div>
+        <div class="panel">
+          <div class="panel__head"><h2>Latest alerts</h2><a class="link" href="#activity" data-outcome="alerts">All activity →</a></div>
+          <div id="alerts"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Activity ─────────────────────────────────────────────── -->
+    <section class="page" id="page-activity" data-title="Activity" data-sub="Every upload's latest check, newest first, as it happens. Open one to see the photos, the risk rating and why." hidden>
+      <div class="act-bar"><span class="live-pill" id="act-live" role="status"><i class="live-pill__dot" aria-hidden="true"></i><span class="live-pill__text">Live</span><button type="button" class="live-pill__btn">Pause</button></span></div>
+      <form class="filters" id="filters" autocomplete="off">
+        <div class="seg" role="radiogroup" aria-label="Outcome" id="outcome-seg">
+          <button type="button" data-outcome="" class="is-on">All</button>
+          <button type="button" data-outcome="blocked"><i class="dot dot--blocked"></i>Refused</button>
+          <button type="button" data-outcome="suspicious"><i class="dot dot--suspicious"></i>Suspicious</button>
+          <button type="button" data-outcome="allowed"><i class="dot dot--allowed"></i>Allowed</button>
+          <button type="button" data-outcome="escalated"><i class="dot dot--escalated"></i>Safety</button>
+        </div>
+        <label>Kind
+          <select name="role">
+            <option value="">Everything</option>
+            <option value="product">Products</option>
+            <option value="logo">Shop logos</option>
+            <option value="cover">Shop covers</option>
+            <option value="profile">Shop names</option>
+          </select>
+        </label>
+        <label>Risk
+          <select name="min_risk">
+            <option value="">Any</option>
+            <option value="30">Medium and up (30+)</option>
+            <option value="60">High and up (60+)</option>
+            <option value="85">Critical (85+)</option>
+          </select>
+        </label>
+        <label class="filters__q">Search
+          <input type="search" name="q" placeholder="Title, description, shop or id">
+        </label>
+        <span class="chip chip--seller" id="seller-filter" hidden></span>
+      </form>
+      <div class="table-wrap">
+        <table class="table table--cases">
+          <thead><tr><th>Risk</th><th>Outcome</th><th>Listing</th><th>Shop</th><th>Main finding</th><th>Checked</th></tr></thead>
+          <tbody id="cases"></tbody>
+        </table>
+      </div>
+      <div class="more"><button type="button" class="btn btn--line" id="more" hidden>Show older</button></div>
+    </section>
+
+    <!-- ── Sellers ──────────────────────────────────────────────── -->
+    <section class="page" id="page-sellers" data-title="Seller risk ratings" data-sub="Each shop rated 0–100 from what it uploaded in the period. Refusals weigh most; suspicious uploads add up; clean uploads bring it down." hidden>
+      <div class="tiers" id="tier-legend"></div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Rating</th><th>Shop</th><th class="num">Checks</th><th class="num">Allowed</th><th class="num">Suspicious</th><th class="num">Refused</th><th>Why</th><th>Last upload</th></tr></thead>
+          <tbody id="sellers"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── Reports ──────────────────────────────────────────────── -->
+    <section class="page" id="page-reports" data-title="Reports" data-sub="A report for any period: summary, charts, reasons, seller ratings and every refused or suspicious upload. Print it or save it as PDF, or download every check as CSV." hidden>
+      <form class="report-form" id="report-form">
+        <label>From <input type="date" name="start" required></label>
+        <label>To <input type="date" name="end" required></label>
+        <div class="report-form__quick">
+          <button type="button" class="btn btn--ghost" data-days="7">7 days</button>
+          <button type="button" class="btn btn--ghost" data-days="30">30 days</button>
+          <button type="button" class="btn btn--ghost" data-days="90">90 days</button>
+        </div>
+        <div class="report-form__go">
+          <button type="submit" class="btn btn--fill">Generate report</button>
+          <button type="button" class="btn btn--line" id="report-print" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H4v-7h16v7h-3M7 14h10v7H7z"/></svg>Print / Save as PDF</button>
+          <a class="btn btn--line" id="report-csv" href="#">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download CSV</a>
+        </div>
+      </form>
+      <article class="report" id="report" aria-live="polite">
+        <p class="panel__empty">Pick a period and press <b>Generate report</b>.</p>
+      </article>
+    </section>
+
+    <!-- ── Policy ───────────────────────────────────────────────── -->
+    <section class="page" id="page-policy" data-title="How decisions work" data-sub="What the engine refuses, what it allows but marks, and how the ratings are worked out." hidden>
+      <div class="grid grid--2">
+        <div class="panel policy policy--blocked">
+          <h2><i class="dot dot--blocked"></i>Refused at once: never published</h2>
+          <p>The seller sees a clear message in PamoStore and nothing is saved.</p>
+          <ul>
+            <li><b>Nudity and pornography</b> in any photo, logo or cover: exposed breasts, genitals or buttocks, or a nudity classifier that is sure.</li>
+            <li><b>Drugs</b> named in the title, description or text inside a photo, including slang and disguised spellings: bangi, b4ng1, ganja, marijuana, kush, mirungi, unga mweupe, ngada, heroin, cocaine and more.</li>
+            <li><b>Photos of illegal goods</b>: cannabis, guns and bullets, ivory and other wildlife products, counterfeit money.</li>
+            <li><b>Weapons</b>, <b>protected wildlife</b>, <b>counterfeit money and fake documents</b>, and <b>products banned in Tanzania</b> (skin-bleaching creams, plastic bags, illicit alcohol).</li>
+            <li>A file that cannot be opened, so cannot be checked.</li>
+          </ul>
+        </div>
+        <div class="panel policy policy--suspicious">
+          <h2><i class="dot dot--suspicious"></i>Allowed, but marked suspicious</h2>
+          <p>The listing goes live; it is rated and explained here so you can watch the shop.</p>
+          <ul>
+            <li><b>Photo does not match the product</b>: a dress photo on a listing called “Beaded sandals”.</li>
+            <li><b>Pushes buyers off the platform</b>: phone numbers, WhatsApp, Telegram or outside links.</li>
+            <li><b>Screenshot or document</b> instead of a real product photo.</li>
+            <li><b>Scam or stolen-device wording</b>: “send money first”, guaranteed returns, IMEI or FRP bypass.</li>
+            <li>The text model alone reads it as prohibited, or several weak signals come together.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="grid grid--2">
+        <div class="panel">
+          <h2>Risk rating of one upload (0–100)</h2>
+          <table class="table table--plain">
+            <tbody>
+              <tr><td><span class="lvl lvl--low">Low</span></td><td>0–29</td><td>Nothing found. Allowed.</td></tr>
+              <tr><td><span class="lvl lvl--medium">Medium</span></td><td>30–59</td><td>Allowed with a minor finding, such as a screenshot or weak signals.</td></tr>
+              <tr><td><span class="lvl lvl--high">High</span></td><td>60–84</td><td>Allowed but suspicious, such as a clear photo mismatch, off-platform contact or scam wording.</td></tr>
+              <tr><td><span class="lvl lvl--critical">Critical</span></td><td>85–100</td><td>Refused (prohibited content) or a child-safety signal.</td></tr>
+            </tbody>
+          </table>
+          <p class="muted">Each finding has a base risk for its kind, raised by how sure the check is. Several findings together add 5 points each, so an allowed upload stays below 85.</p>
+        </div>
+        <div class="panel">
+          <h2>Seller rating (0–100)</h2>
+          <table class="table table--plain">
+            <tbody>
+              <tr><td><span class="lvl lvl--low">Trusted</span></td><td>0–29</td><td>Clean uploads.</td></tr>
+              <tr><td><span class="lvl lvl--medium">Watch</span></td><td>30–59</td><td>Some suspicious uploads.</td></tr>
+              <tr><td><span class="lvl lvl--high">High risk</span></td><td>60–84</td><td>Repeated suspicious uploads, or one refusal.</td></tr>
+              <tr><td><span class="lvl lvl--critical">Critical</span></td><td>85–100</td><td>Several refusals, or a child-safety signal.</td></tr>
+            </tbody>
+          </table>
+          <p class="muted">One refusal puts a shop at 70 or more, however many clean listings follow. Each further refusal adds 8 points.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Child safety</h2>
+        <p>A sexual signal together with any sign of a minor, or a match against a known-abuse hash list, is a <b>safety alert</b>. The listing is hidden in PamoStore. Its images and reasons are not kept here, and the safety lead preserves and reports it as the law requires.</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- ── Case detail drawer ─────────────────────────────────────── -->
+  <div class="drawer" id="drawer" hidden>
+    <div class="drawer__scrim" data-close></div>
+    <aside class="drawer__panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+      <div class="drawer__head">
+        <div id="drawer-badges"></div>
+        <button type="button" class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="drawer__body" id="drawer-body"></div>
+    </aside>
+  </div>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <img alt="Full-size photo">
+    <button type="button" class="btn btn--line lightbox__close">Close</button>
+  </div>
+</body>
+</html>
